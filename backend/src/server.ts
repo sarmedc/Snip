@@ -3,9 +3,11 @@ import cors from "cors";
 import helmet from "helmet";
 import morgan from "morgan";
 import dotenv from "dotenv";
-import pool from "./database"; // Import database connection
+import pool from "./database";
 import { UrlModel } from "./models/Url";
 import { ClickModel } from "./models/Click";
+import authRoutes from "./routes/auth"; // Add this
+import { authenticateToken, optionalAuth } from "./middleware/auth"; // Add this
 
 dotenv.config();
 
@@ -42,6 +44,11 @@ function generateShortCode(length: number = 6): string {
 }
 
 // Routes
+
+// Auth routes
+app.use("/api/auth", authRoutes);
+
+// Routes
 app.get("/api/health", async (req, res) => {
   try {
     const dbResult = await pool.query("SELECT NOW()");
@@ -60,44 +67,17 @@ app.get("/api/health", async (req, res) => {
   }
 });
 
-// Add this route for debugging
-app.get("/api/debug", async (req, res) => {
-  try {
-    // Check what database we're actually connected to
-    const dbResult = await pool.query("SELECT current_database()");
-
-    // List all tables in this database
-    const tablesResult = await pool.query(`
-      SELECT table_name 
-      FROM information_schema.tables 
-      WHERE table_schema = 'public'
-    `);
-
-    res.json({
-      currentDatabase: dbResult.rows[0].current_database,
-      tables: tablesResult.rows.map((row) => row.table_name),
-      connectionString: process.env.DATABASE_URL?.replace(/:[^:@]+@/, ":***@"), // Hide password
-    });
-  } catch (error) {
-    res
-      .status(500)
-      .json({
-        error: error instanceof Error ? error.message : "Unknown error",
-      });
-  }
-});
-
-// Shorten URL endpoint
-app.post("/api/shorten", async (req, res) => {
+// Shorten URL - now works with optional authentication
+app.post("/api/shorten", optionalAuth, async (req, res) => {
   try {
     const { url, customCode } = req.body;
+    const userId = req.user?.id || null; // Get user ID if logged in
 
-    // Validate URL
+    // Validation
     if (!url || typeof url !== "string") {
       return res.status(400).json({ error: "Valid URL is required" });
     }
 
-    // Basic URL validation
     try {
       new URL(url);
     } catch {
@@ -106,13 +86,12 @@ app.post("/api/shorten", async (req, res) => {
 
     let shortCode = customCode;
 
-    // Generate short code if not provided
+    // Generate or validate short code
     if (!shortCode) {
       do {
         shortCode = generateShortCode();
       } while (await UrlModel.shortCodeExists(shortCode));
     } else {
-      // Check if custom code already exists
       if (await UrlModel.shortCodeExists(shortCode)) {
         return res.status(400).json({ error: "Custom code already exists" });
       }
@@ -120,6 +99,7 @@ app.post("/api/shorten", async (req, res) => {
 
     // Create URL record
     const urlRecord = await UrlModel.create({
+      user_id: userId,
       original_url: url,
       short_code: shortCode,
       custom_code: !!customCode,
@@ -135,63 +115,47 @@ app.post("/api/shorten", async (req, res) => {
           urlRecord.short_code
         }`,
         createdAt: urlRecord.created_at,
+        isAuthenticated: !!req.user,
       },
     });
   } catch (error) {
     console.error("Error shortening URL:", error);
-    res.status(500).json({
-      error: "Internal server error",
-      message: error instanceof Error ? error.message : "Unknown error",
-    });
-  }
-});
-
-// Get all URLs (for dashboard later)
-app.get("/api/urls", async (req, res) => {
-  try {
-    console.log("🔍 Fetching URLs from database..."); // Add this
-
-    const query = `
-      SELECT id, original_url, short_code, clicks_count, created_at 
-      FROM urls 
-      WHERE is_active = true 
-      ORDER BY created_at DESC 
-      LIMIT 50
-    `;
-
-    console.log("🔍 Running query:", query); // Add this
-    const result = await pool.query(query);
-    console.log("🔍 Query result:", result.rows); // Add this
-
-    const urls = result.rows.map((row) => ({
-      id: row.id,
-      originalUrl: row.original_url,
-      shortCode: row.short_code,
-      shortUrl: `${req.protocol}://${req.get("host")}/${row.short_code}`,
-      clicksCount: row.clicks_count,
-      createdAt: row.created_at,
-    }));
-
-    res.json({ success: true, data: urls });
-  } catch (error) {
-    console.error("💥 Error fetching URLs:", error); // This should show the real error
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-// Redirect endpoint (the main functionality!)
+// Get user's URLs - protected route
+app.get("/api/urls", authenticateToken, async (req, res) => {
+  try {
+    const urls = await UrlModel.findByUserId(req.user.id);
+
+    const formattedUrls = urls.map((url) => ({
+      id: url.id,
+      originalUrl: url.original_url,
+      shortCode: url.short_code,
+      shortUrl: `${req.protocol}://${req.get("host")}/${url.short_code}`,
+      clicksCount: url.clicks_count,
+      createdAt: url.created_at,
+    }));
+
+    res.json({ success: true, data: formattedUrls });
+  } catch (error) {
+    console.error("Error fetching URLs:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// Redirect endpoint
 app.get("/:shortCode", async (req, res) => {
   try {
     const { shortCode } = req.params;
 
-    // Find URL by short code
     const urlRecord = await UrlModel.findByShortCode(shortCode);
-
     if (!urlRecord) {
       return res.status(404).json({ error: "Short URL not found" });
     }
 
-    // Record the click for analytics
+    // Record click
     await ClickModel.create({
       url_id: urlRecord.id,
       ip_address: req.ip,
@@ -199,10 +163,7 @@ app.get("/:shortCode", async (req, res) => {
       referrer: req.get("Referer"),
     });
 
-    // Increment click count
     await UrlModel.incrementClicks(urlRecord.id);
-
-    // Redirect to original URL
     res.redirect(urlRecord.original_url);
   } catch (error) {
     console.error("Error redirecting:", error);

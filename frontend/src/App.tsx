@@ -1,6 +1,13 @@
 // frontend/src/App.tsx (updated with real API calls)
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { Navbar } from "./components/Navbar";
+import { AuthModal } from "./components/AuthModal";
 
+interface User {
+  id: number;
+  email: string;
+  createdAt: string;
+}
 interface ShortenedUrl {
   id: number;
   originalUrl: string;
@@ -10,10 +17,85 @@ interface ShortenedUrl {
 }
 
 function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [showAuth, setShowAuth] = useState<"login" | "signup" | null>(null);
   const [url, setUrl] = useState("");
   const [shortenedUrl, setShortenedUrl] = useState<ShortenedUrl | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Check if user is logged in on mount
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    if (token) {
+      checkAuth(token);
+    }
+  }, []);
+
+  const checkAuth = async (token: string) => {
+    try {
+      console.log("Checking auth with token:", token.substring(0, 20) + "...");
+
+      const response = await fetch("http://localhost:8000/api/auth/me", {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      const data = await response.json();
+      console.log("Auth response:", data);
+
+      if (response.ok && data.data.user) {
+        setUser(data.data.user);
+      } else {
+        console.log("Auth failed, removing token");
+        localStorage.removeItem("token");
+      }
+    } catch (error) {
+      console.log("Auth error:", error);
+      localStorage.removeItem("token");
+    }
+  };
+
+  const handleAuth = async (
+    email: string,
+    password: string,
+    isSignup: boolean
+  ) => {
+    try {
+      setLoading(true);
+      setError("");
+
+      const response = await fetch(
+        `http://localhost:8000/api/auth/${isSignup ? "signup" : "login"}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (response.ok) {
+        localStorage.setItem("token", data.data.token);
+        setUser(data.data.user);
+        setShowAuth(null);
+      } else {
+        setError(data.error);
+      }
+    } catch (error) {
+      setError("Connection failed");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    localStorage.removeItem("token");
+    setUser(null);
+    setShortenedUrl(null);
+  };
 
   const handleShorten = async () => {
     if (!url.trim()) {
@@ -25,11 +107,16 @@ function App() {
     setError("");
 
     try {
+      const token = localStorage.getItem("token");
+      const headers: any = { "Content-Type": "application/json" };
+
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+
       const response = await fetch("http://localhost:8000/api/shorten", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
+        headers,
         body: JSON.stringify({ url: url.trim() }),
       });
 
@@ -37,13 +124,12 @@ function App() {
 
       if (response.ok) {
         setShortenedUrl(data.data);
-        setUrl(""); // Clear input
+        setUrl("");
       } else {
         setError(data.error || "Failed to shorten URL");
       }
     } catch (err) {
       setError("Failed to connect to server");
-      console.error("Error:", err);
     } finally {
       setLoading(false);
     }
@@ -52,23 +138,9 @@ function App() {
   const copyToClipboard = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      // You could add a toast notification here
       alert("Copied to clipboard!");
     } catch (err) {
       console.error("Failed to copy:", err);
-      // Fallback for older browsers
-      const textArea = document.createElement("textarea");
-      textArea.value = text;
-      document.body.appendChild(textArea);
-      textArea.focus();
-      textArea.select();
-      try {
-        document.execCommand("copy");
-        alert("Copied to clipboard!");
-      } catch (err) {
-        console.error("Fallback copy failed:", err);
-      }
-      document.body.removeChild(textArea);
     }
   };
 
@@ -88,18 +160,49 @@ function App() {
               <h1 className="text-2xl font-bold text-blue-600">Snip 🔗</h1>
             </div>
             <div className="space-x-4">
-              <button className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors">
-                Login
-              </button>
-              <button className="bg-gray-600 text-white px-4 py-2 rounded-md hover:bg-gray-700 transition-colors">
-                Sign Up
-              </button>
+              {user ? (
+                <div className="flex items-center space-x-4">
+                  <span className="text-gray-700">Hello, {user.email}!</span>
+                  <button
+                    onClick={handleLogout}
+                    className="bg-gray-600 text-white px-4 py-2 rounded-md hover:bg-gray-700 transition-colors"
+                  >
+                    Logout
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    onClick={() => setShowAuth("login")}
+                    className="bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors"
+                  >
+                    Login
+                  </button>
+                  <button
+                    onClick={() => setShowAuth("signup")}
+                    className="bg-gray-600 text-white px-4 py-2 rounded-md hover:bg-gray-700 transition-colors"
+                  >
+                    Sign Up
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
       </header>
 
-      {/* Hero Section */}
+      {/* Auth Modal */}
+      {showAuth && (
+        <AuthModal
+          isSignup={showAuth === "signup"}
+          onAuth={handleAuth}
+          onClose={() => setShowAuth(null)}
+          loading={loading}
+          error={error}
+        />
+      )}
+
+      {/* Main Content */}
       <main className="flex-1 flex items-center justify-center px-4">
         <div className="max-w-2xl mx-auto text-center">
           <h2 className="text-4xl font-bold text-gray-900 mb-4">
@@ -117,12 +220,13 @@ function App() {
                 placeholder="Paste your long URL here..."
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                onKeyPress={handleKeyPress}
+                onKeyPress={(e) =>
+                  e.key === "Enter" && !loading && handleShorten()
+                }
                 className="w-full px-4 py-3 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
                 disabled={loading}
               />
 
-              {/* Error Message */}
               {error && (
                 <div className="text-red-600 text-sm text-left">{error}</div>
               )}
@@ -153,12 +257,11 @@ function App() {
                     Copy
                   </button>
                 </div>
-                <div className="mt-2 text-xs text-green-700">
-                  Original:{" "}
-                  {shortenedUrl.originalUrl.length > 50
-                    ? shortenedUrl.originalUrl.substring(0, 50) + "..."
-                    : shortenedUrl.originalUrl}
-                </div>
+                {user && (
+                  <div className="mt-2 text-xs text-green-700">
+                    ✅ Saved to your account
+                  </div>
+                )}
               </div>
             )}
           </div>

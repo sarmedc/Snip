@@ -1,5 +1,10 @@
-const Dashboard = () => {
-  return <div></div>;
-};
+import { Navbar } from "../Navbar";
 
-export default Dashboard;
+export const Dashboard = () => {
+  return (
+    <div>
+      <Navbar />
+      Dashboard
+    </div>
+  );
+};
